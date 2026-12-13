@@ -1,0 +1,47 @@
+name: Attach verified Focus APK to draft
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        required: true
+        type: string
+      blob:
+        required: true
+        type: string
+      sha256:
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  attach:
+    if: github.ref == 'refs/heads/main' && github.repository == 'godoffear/focus-app-releases'
+    runs-on: ubuntu-24.04
+    env:
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ inputs.version }}
+      BLOB: ${{ inputs.blob }}
+      DIGEST: ${{ inputs.sha256 }}
+    steps:
+      - name: Fetch APK and check identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$BLOB" =~ ^[0-9a-f]{40}$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          apk="Focus-$VERSION.apk"
+          gh api "repos/$GH_REPO/git/blobs/$BLOB" -H 'Accept: application/vnd.github.raw+json' > "$apk"
+          unset GH_TOKEN
+          echo "$DIGEST  $apk" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --print-certs "$apk" > cert
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 5854af7e24627720efbebe366da1d6c27a3d31159e1e34267e7d97d47d1419e2' cert
+          "$tools/aapt" dump badging "$apk" > info
+          grep "^package: name='app.focus' " info | grep -F "versionName='$VERSION'"
+      - name: Attach to empty draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh release view "v$VERSION" --json isDraft,assets --jq '.isDraft and (.assets | length == 0)')" = true
+          gh release upload "v$VERSION" "Focus-$VERSION.apk"
